@@ -2,7 +2,7 @@ name: Rules Explorer
 
 on:
   push:
-    branches: [main]
+    branches: [v34]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ github.repository == 'FedRAMP/rules-tmp' && github.repository_id == '1508746336' }}
+    if: ${{ github.repository == 'FedRAMP/rules-v34' && github.repository_id == '1519861938' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

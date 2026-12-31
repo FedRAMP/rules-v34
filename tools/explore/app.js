@@ -1,5 +1,5 @@
 const $ = selector => document.querySelector(selector);
-const repo = "https://github.com/FedRAMP/rules-tmp";
+const repo = "https://github.com/FedRAMP/rules-v34";
 const icons = {
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
   list: "M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5",

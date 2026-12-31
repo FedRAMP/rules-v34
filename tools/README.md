@@ -117,12 +117,15 @@ The build combines the page, CSS and browser JavaScript into a single
 declared provider profile. The browser loads the consolidated file first and
 fetches profiles as needed. Serve that directory over HTTP.
 
-For one-time setup on `FedRAMP/rules-tmp`, choose **GitHub Actions** under
-**Settings → Pages → Build and deployment → Source**. The
-[Rules Explorer workflow](../.github/workflows/explore.yml) publishes that
-directory on each push to `main`. This public working copy uses the exporter’s
-schema and control checks. The separate validation and release workflows
-continue to report source issues independently.
+On `FedRAMP/rules-v34`, enable Actions and choose **GitHub Actions** under
+**Settings → Pages → Build and deployment → Source**. In **Settings →
+Environments → github-pages**, allow the `v34` branch under **Deployment
+branches and tags** before the first push.
+
+Each push to `v34` runs the [Rules Explorer workflow](../.github/workflows/explore.yml)
+and publishes `dist/explore/` to the [public preview](https://preview.fedramp.gov/rules-v34/).
+The build uses the exporter’s schema and control checks. Validation and
+release workflows run separately.
 
 ## Provider profile and definitions JSON
 
