@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildExplorer, currentChangelog, ruleApplicability } from "../../explore/build";
-import type { FrrSubsetDefinition, Requirement } from "../../rules/types";
+import { visitIndicators, visitRequirements } from "../../rules/traversal";
+import type { FrrSubsetDefinition, Requirement, RulesDocument } from "../../rules/types";
 
-test("the explorer uses only the matching consolidated rules bullets", () => {
+test("the explorer uses only the selected dataset's matching rules bullets", () => {
   const text = `
 fedramp-consolidated-rules:
   - version: "CR26.v35"
@@ -16,11 +17,19 @@ fedramp-consolidated-rules:
 20x-phase4-pilot-rules:
   - version: "20xP4.v01"
     rules: ["Pilot"]
+draft-enforcement-rules:
+  - version: "01"
+    rules: ["Draft"]
 `;
   expect(currentChangelog(text, "CR26", "CR26.v35")).toEqual(["Draft rule change"]);
   expect(currentChangelog(text, "CR26", "CR26.v34")).toEqual(["Previously released"]);
   expect(currentChangelog(text, "CR26", "CR26.v36")).toBeNull();
   expect(currentChangelog(text, "CR26", "20xP4.v01")).toBeNull();
+  const pilot = "20x-phase4-pilot-rules";
+  expect(currentChangelog(text, "20xP4", "20xP4.v01", pilot)).toEqual(["Pilot"]);
+  expect(currentChangelog(text, "20xP4", "20xP4.v02", pilot)).toBeNull();
+  expect(currentChangelog(text, "20xP4", "CR26.v35", pilot)).toBeNull();
+  expect(currentChangelog(text, "ECR", "ECR.v01", "draft-enforcement-rules")).toEqual(["Draft"]);
 });
 
 test("rule paths respect the framework, audience, class overrides and independent duties", () => {
@@ -100,6 +109,7 @@ test("builds one self-contained page and the matching compact enriched exports",
       expect(text === JSON.stringify(data)).toBe(true);
       const { meta, version, last_updated, enriched } = data.info;
       expect(meta.generated).toBe(true);
+      expect(meta.overlay).not.toBe(true);
       expect(manifest.version).toBe(meta.baseline + ".v" + version);
       expect(manifest.date).toBe(last_updated);
       expect(enriched.summary.rules.total).toBeGreaterThan(0);
@@ -113,6 +123,45 @@ test("builds one self-contained page and the matching compact enriched exports",
         expect(data.FRD).toBeUndefined();
       }
     }
+
+    const root = join(import.meta.dir, "../../..");
+    const log = readFileSync(join(root, "CHANGELOG.yml"), "utf8");
+    const keys = ["20x-phase4-pilot-rules", "draft-enforcement-rules"];
+    expect(Object.keys(manifest.overlays).sort()).toEqual(keys);
+    for (const key of keys) {
+      const source: RulesDocument = JSON.parse(readFileSync(join(root, key + ".json"), "utf8"));
+      const { title, meta, version, last_updated } = source.info;
+      const release = meta.overlay_name + ".v" + version;
+      const preview = manifest.overlays[key];
+      expect(preview.name).toBe(title);
+      expect(preview.version).toBe(release);
+      expect(preview.date).toBe(last_updated);
+      expect(preview.changelog).toEqual(currentChangelog(log, meta.overlay_name!, release, key));
+      const text = read(preview.file);
+      const data = JSON.parse(text);
+      expect(text === JSON.stringify(data)).toBe(true);
+      expect(data.info.meta).toEqual({ ...meta, generated: true, source: "tools/explore/build.ts" });
+
+      const rules: string[] = [];
+      const ids = Object.values(source.FRD.data).flatMap((group) => Object.keys(group));
+      visitRequirements(source, ({ id }) => rules.push(id));
+      visitIndicators(source, ({ id }) => ids.push(id));
+      expect(Object.keys(preview.applicability).sort()).toEqual(rules.sort());
+      const index = data.info.enriched.index;
+      expect(Object.keys(index).sort()).toEqual([...ids, ...rules].sort());
+      const targets = new Set<string>();
+      for (const { path } of Object.values<{ path: string }>(index)) {
+        const get = (doc: typeof data) => path.slice(1).split("/").reduce((node, k) => node[k], doc);
+        const { enriched, ...record } = get(data);
+        expect(record).toEqual(get(source));
+        for (const id of [...(enriched?.related ?? []), ...(enriched?.terms ?? [])]) targets.add(id);
+      }
+      expect(targets.size).toBeGreaterThan(0);
+      for (const id of targets) expect(index[id]).toBeDefined();
+    }
+    const pilot = manifest.overlays["20x-phase4-pilot-rules"].applicability;
+    expect(pilot["APO-AGP-ATO"]).toEqual([{ type: "A-130", path: "Agency", classes: ["G"] }]);
+    expect(pilot["FRC-CLD-PCD"]).toEqual([{ type: "20x", path: "Program", classes: ["D"] }]);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 // Exercise the same plain JavaScript that is embedded in the page.
-const { createModel, filterRecords, statementLists } = require("../../explore/model.js");
+const { createModel, filterRecords, recordScopes, statementLists } = require("../../explore/model.js");
 
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
 
@@ -89,14 +89,56 @@ test("explorer distinguishes updates from exact changelog mentions and keeps unl
   expect(ids(model.records)).toEqual([
     "FRD-BAR", "FRD-AGE", "FRD-NEW", "ABC-DEF-TWO", "ABC-DEF-ONE", "ABC-DEF-THR",
   ]);
-  expect(ids(filterRecords(model, { changes: true }))).toEqual([
-    "FRD-BAR", "FRD-AGE", "ABC-DEF-TWO", "ABC-DEF-ONE",
-  ]);
+  const scopes = recordScopes(model.records);
+  expect(model.defaultScope).toBe("changed");
+  expect(ids(scopes.new)).toEqual(["FRD-BAR"]);
+  expect(ids(scopes.changed)).toEqual(["FRD-AGE", "ABC-DEF-TWO", "ABC-DEF-ONE"]);
+  expect(scopes.all).toEqual(model.records);
   expect(model.byId.get("ABC-DEF-TWO")).toMatchObject({
     jsonPath: "/FRR/ABC/data/rev5/DEF/ABC-DEF-TWO", update: null, bullets: [manifest.changelog[0]],
   });
   const noLog = createModel(data, { ...manifest, changelog: null });
-  expect(ids(filterRecords(noLog, { changes: true }))).toEqual(["FRD-BAR", "ABC-DEF-ONE"]);
+  expect(ids(recordScopes(noLog.records).changed)).toEqual(["ABC-DEF-ONE"]);
+});
+
+test("first-edition overlays open on New and use only their own history and indicator classes", () => {
+  const { data, manifest } = fixture();
+  const id = "KSI-ABC-ONE";
+  const indicator = {
+    name: "Example indicator", statement: "Check every change.",
+    updated: [{ version: "01", comment: "First edition" }],
+    varies_by_class: { a: { force: "MAY" }, d: { force: "MUST" } },
+    enriched: { related: ["ABC-DEF-ONE", "ABC-DEF-TWO"] },
+  };
+  const rule = { ...data.FRR.ABC.data.all.DEF["ABC-DEF-ONE"], updated: indicator.updated };
+  const overlay = {
+    info: {
+      version: "01", meta: { overlay: true, profiles: { "20x": ["D"] } },
+      enriched: { index: {
+        "ABC-DEF-ONE": data.info.enriched.index["ABC-DEF-ONE"],
+        [id]: { kind: "KSI", name: indicator.name, theme: "ABC", path: "/KSI/ABC/indicators/" + id },
+      } },
+    },
+    FRR: { ABC: { info: data.FRR.ABC.info, data: { all: { DEF: { "ABC-DEF-ONE": rule } } } } },
+    KSI: { ABC: { name: "Example theme", indicators: { [id]: indicator } } },
+  };
+  const first = createModel(overlay, { ...manifest, changelog: ["ABC-DEF-ONE added."] });
+  expect(first.defaultScope).toBe("new");
+  expect(ids(recordScopes(first.records).new)).toEqual(["ABC-DEF-ONE", id]);
+  expect(recordScopes(first.records).changed).toEqual([]);
+  expect(first.edges).toEqual([{ source: id, target: "ABC-DEF-ONE", type: "citation" }]);
+  expect(first.byId.get(id).variants).toMatchObject([{ classes: ["D"], content: { force: "MUST" } }]);
+  expect(filterRecords(first, { kind: "KSI", force: "MAY" })).toEqual([]);
+  expect(ids(filterRecords(first, { kind: "KSI", force: "MUST" }))).toEqual([id]);
+
+  overlay.info.version = "02";
+  rule.updated = [{ version: "02", comment: "Revised" }, ...rule.updated];
+  const next = createModel(overlay, { ...manifest, changelog: null });
+  const scopes = recordScopes(next.records);
+  expect(next.defaultScope).toBe("changed");
+  expect(scopes.new).toEqual([]);
+  expect(ids(scopes.changed)).toEqual(["ABC-DEF-ONE"]);
+  expect(ids(scopes.all)).toEqual(["ABC-DEF-ONE", id]);
 });
 
 test("explorer groups identical resolved content and matches path and force in the same class", () => {

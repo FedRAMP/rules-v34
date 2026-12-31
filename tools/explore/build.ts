@@ -2,8 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getRuleScope, resolveSubsetProfiles } from "../rules/class-content";
+import { enrich } from "../rules/enrichment";
+import { validateSchema } from "../rules/schema-validation";
 import { visitRequirements } from "../rules/traversal";
-import type { CertificationPath, ClassName, RulesDocument } from "../rules/types";
+import type { CertificationPath, CertificationType, ClassName, RulesDocument } from "../rules/types";
 import { releaseName } from "../rules/version";
 import { qualified } from "../validation/src/outputs/history";
 
@@ -29,7 +31,7 @@ function page() {
   return html;
 }
 
-type Coverage = { type: "20x" | "Rev5"; path: CertificationPath; classes: ClassName[] };
+type Coverage = { type: CertificationType; path: CertificationPath; classes: ClassName[] };
 
 // Provider exports retain the union of a subset's paths. Resolve each rule
 // against the original declarations before class overrides are projected away.
@@ -40,7 +42,7 @@ export function ruleApplicability(document: Pick<RulesDocument, "FRR">) {
     const rows: Coverage[] = [];
     for (const subset of scope.subsets) {
       if (!requirement.affects.includes(subset.applicability.stakeholder)) continue;
-      for (const type of ["20x", "Rev5"] as const) {
+      for (const type of ["20x", "Rev5", "A-130"] as const) {
         if (scope.type && scope.type !== type) continue;
         for (const { path, classes } of resolveSubsetProfiles(requirement, subset, type)) {
           const row = rows.find((r) => r.type === type && r.path === path);
@@ -54,13 +56,57 @@ export function ruleApplicability(document: Pick<RulesDocument, "FRR">) {
   return result;
 }
 
-export function currentChangelog(text: string, baseline: string, version: string) {
-  const log = Bun.YAML.parse(text) as {
-    "fedramp-consolidated-rules"?: { version: string; rules: unknown }[];
-  };
-  const entries = log?.["fedramp-consolidated-rules"];
+export function currentChangelog(
+  text: string,
+  baseline: string,
+  version: string,
+  dataset = "fedramp-consolidated-rules",
+) {
+  const log = Bun.YAML.parse(text) as Record<string, { version: string; rules: unknown }[]>;
+  const entries = log?.[dataset];
   const rules = entries?.find((entry) => qualified(baseline, entry.version) === version)?.rules;
   return Array.isArray(rules) && rules.every((item) => typeof item === "string") ? rules : null;
+}
+
+function overlayPreviews(log: string) {
+  // Publishing is opt-in even though validation discovers every root JSON file.
+  const datasets = [
+    {
+      key: "20x-phase4-pilot-rules",
+      label: "20x Phase 4 Pilot",
+      notice: "This preview shows the 20x Phase 4 overlay. Its rules apply only to confirmed participants in the relevant pilot.",
+    },
+    {
+      key: "draft-enforcement-rules",
+      label: "Draft Enforcement",
+      notice: "This draft enforcement overlay is for public comment. Its proposals have no effect on current requirements.",
+    },
+  ];
+  return datasets.map(({ key, label, notice }) => {
+    const overlay: RulesDocument = JSON.parse(readFileSync(join(root, key + ".json"), "utf8"));
+    const validation = validateSchema(overlay);
+    if (!validation.valid) throw new Error(key + ": " + validation.humanReadableErrors.join("\n"));
+    const { info } = overlay;
+    const prefix = info.meta.overlay_name;
+    if (!info.meta.overlay || !prefix) throw new Error("Expected a named overlay in " + key);
+    const version = prefix + ".v" + info.version;
+
+    // Resolve links and terms only against records in this preview.
+    const data = enrich(overlay, overlay);
+    data.info.meta.generated = true;
+    data.info.meta.source = "tools/explore/build.ts";
+    const preview = {
+      name: info.title,
+      label,
+      notice,
+      version,
+      date: info.last_updated,
+      file: "data/overlays/" + key + ".min.json",
+      changelog: currentChangelog(log, prefix, version, key),
+      applicability: ruleApplicability(overlay),
+    };
+    return { key, data, preview };
+  });
 }
 
 function enriched(...args: string[]) {
@@ -88,22 +134,25 @@ export function buildExplorer(out = join(root, "dist/explore")) {
       data[key] = profile;
     }
   }
-  const log = join(root, "CHANGELOG.yml");
+  const logPath = join(root, "CHANGELOG.yml");
+  const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  const overlays = overlayPreviews(log);
   const manifest = {
     version,
     date: info.last_updated,
     commit: git("rev-parse", "HEAD"),
     branch: git("branch", "--show-current") || process.env.GITHUB_REF_NAME || "HEAD",
     files: Object.fromEntries(Object.keys(data).map((key) => [key, "data/" + key + ".min.json"])),
-    changelog: existsSync(log)
-      ? currentChangelog(readFileSync(log, "utf8"), info.meta.baseline, version)
-      : null,
+    changelog: currentChangelog(log, info.meta.baseline, version),
     applicability: ruleApplicability(document),
+    overlays: Object.fromEntries(overlays.map(({ key, preview }) => [key, preview])),
   };
 
-  mkdirSync(join(out, "data"), { recursive: true });
+  mkdirSync(join(out, "data/overlays"), { recursive: true });
   for (const [key, file] of Object.entries(manifest.files))
     writeFileSync(join(out, file), JSON.stringify(data[key]));
+  for (const { data, preview } of overlays)
+    writeFileSync(join(out, preview.file), JSON.stringify(data));
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest));
   writeFileSync(join(out, "index.html"), html);
 }

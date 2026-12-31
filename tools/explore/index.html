@@ -26,8 +26,16 @@
 
   <div id="toolbar" hidden>
     <div class="wrap tools">
-      <div class="switch scope" role="group" aria-label="Records">
-        <button id="changes" aria-pressed="true">Changes <span></span></button>
+      <label class="dataset">
+        <select id="dataset" aria-label="Dataset" autocomplete="off">
+          <option value="">Consolidated Rules</option>
+          <optgroup label="Overlays"></optgroup>
+        </select>
+        <span data-icon="down"></span>
+      </label>
+      <div class="switch scope" role="group" aria-label="Records by update history">
+        <button id="new" aria-pressed="false" title="First recorded in this version">New <span></span></button>
+        <button id="changed" aria-pressed="false" title="Earlier records updated or mentioned in this version’s changelog">Changed <span></span></button>
         <button id="all" aria-pressed="false">All <span></span></button>
       </div>
       <label class="search">
@@ -61,6 +69,7 @@
   </div>
 
   <main class="wrap" id="results" tabindex="-1">
+    <p id="overlay-notice" class="notice" hidden></p>
     <div id="status" role="status">Loading the working version…</div>
     <div id="workspace" hidden>
       <nav id="outline" aria-label="On this page">

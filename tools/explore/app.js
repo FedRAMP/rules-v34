@@ -17,12 +17,13 @@ function icon(key) {
 }
 document.querySelectorAll("[data-icon]").forEach(el => el.outerHTML = icon(el.dataset.icon));
 
-let manifest, data, full, model, graph;
+const datasetKey = new URLSearchParams(location.search).get("dataset") || "";
+let manifest, dataset, data, full, model, graph;
 let results = new Set(), relations = new Map();
 const profiles = new Map();
 const dialog = $("dialog");
 const keys = ["query", "kind", "audience", "profile", "path", "force", "designation"];
-const state = { changes: true, network: false };
+const state = { scope: "", network: false };
 
 // Treat all dataset and search strings as text, including in generated attributes.
 function h(value) {
@@ -34,7 +35,7 @@ function external(url, label) {
   return `<a href="${h(url)}" target="_blank" rel="noopener noreferrer">${h(label)}${icon("external")}</a>`;
 }
 function recordLink(id, label, className = "") {
-  if (!full.byId.has(id)) return h(label);
+  if (!full.byId.has(id)) return className ? `<span class="${className}">${h(label)}</span>` : h(label);
   const href = new URLSearchParams(location.search);
   href.set("record", id);
   return `<a class="${className}" href="?${h(href)}" data-open="${h(id)}">${h(label)}</a>`;
@@ -81,13 +82,15 @@ function classLabel(classes) {
 }
 function metadata(record) {
   const { raw, paths, variants, ruleset, subset, kind, jsonPath } = record;
-  const info = ruleset ? data.FRR[ruleset].info : data.FRD.info;
+  const info = kind === "KSI" ? data.KSI[subset] : ruleset ? data.FRR[ruleset].info : data.FRD.info;
   const bucket = jsonPath.split("/")[kind === "FRR" ? 4 : 3];
   const declaration = info.subsets?.[subset] ?? info[bucket]?.subsets?.[subset];
   let body = declaration ? `<p>${rich(declaration.description)}</p>` : "";
   if (kind === "FRR") {
     const scope = paths.map(p => p.type + " · " + p.path + " · " + classLabel(p.classes));
     body += `<h3>Applicability</h3>${scope.length ? detail(scope) : "Independent of certification profile"}`;
+  } else if (kind === "KSI") {
+    body += `<h3>Overlay profile</h3>20x · ${h(classLabel(variants.flatMap(v => v.classes).sort()))}`;
   }
   const skip = new Set(["updated", "enriched", "term", "name", "definition", "statement", "tag",
     "affects", "designation", "force", "varies_by_class", "applicable", "common",
@@ -142,7 +145,8 @@ function changeNote(record) {
   if (!update && !bullets.length) return "";
   if (!update) return `<div class="change log-only"><strong>Changelog only</strong>${bullets.map(rich).join(" ")}</div>`;
   const issue = update.issue ? external(update.issue, "Issue #" + update.issue.split("/").at(-1)) : "";
-  return `<div class="change"><strong>Updated in v${h(update.version)}</strong>${rich(update.comment)} ${issue}</div>`;
+  const label = record.change === "new" ? "New" : "Changed";
+  return `<div class="change"><strong>${label} in v${h(update.version)}</strong>${rich(update.comment)} ${issue}</div>`;
 }
 function statements(record) {
   if (record.kind === "FRD") return `<p class="statement">${rich(record.raw.definition)}</p>`;
@@ -213,7 +217,7 @@ function renderList(records, ruleCount) {
   for (const [code, group] of groups) {
     const name = h(group[0].groupName);
     const count = group.length;
-    if (code !== "FRD" && !hasRules) {
+    if (group[0].kind === "FRR" && !hasRules) {
       outline += `<p class="eyebrow">Rulesets · ${ruleCount} rule${ruleCount === 1 ? "" : "s"}</p>`;
       hasRules = true;
     }
@@ -275,9 +279,9 @@ function displayPanel(id) {
   const record = model.byId.get(id) || full.byId.get(id);
   const panel = $("#panel");
   if (id === "changelog") {
-    $("#panel-title").textContent = "Changelog · " + manifest.version;
-    panel.innerHTML = "<h2>Rules and definitions</h2>" +
-      (manifest.changelog?.length ? detail(manifest.changelog) : "<p>The working version’s changelog is pending.</p>");
+    $("#panel-title").textContent = "Changelog · " + dataset.version;
+    panel.innerHTML = "<h2>" + h(dataset.name || "Rules and definitions") + "</h2>" +
+      (dataset.changelog?.length ? detail(dataset.changelog) : "<p>The working version’s changelog is pending.</p>");
   } else if (record) {
     $("#panel-title").textContent = [record.groupName, record.subsetName].join(" / ");
     const context = !model.byId.has(id) ? "Outside this provider profile. Showing the consolidated record."
@@ -285,8 +289,9 @@ function displayPanel(id) {
     panel.innerHTML = (context ? `<p class="notice">${context}</p>` : "") + article(record);
   } else {
     $("#panel-title").textContent = "Record unavailable";
-    panel.innerHTML = "<p class='notice'>This ID does not appear in the working version.</p>";
+    panel.innerHTML = "<p class='notice'>This ID does not appear in this dataset.</p>";
   }
+  if (datasetKey) panel.insertAdjacentHTML("afterbegin", '<p class="notice">' + h(dataset.notice) + '</p>');
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
   $("#close").focus({ preventScroll: true });
@@ -311,28 +316,36 @@ function closePanel() {
 function render() {
   graph?.destroy();
   graph = null;
-  const all = filterRecords(model, { ...state, changes: false });
-  const updates = all.filter(r => r.changed);
-  const records = state.changes ? updates : all;
+  const scopes = recordScopes(filterRecords(model, state));
+  const records = scopes[state.scope];
   results = new Set(records.map(r => r.id));
   const ruleCount = records.filter(r => r.kind === "FRR").length;
-  $("#summary").textContent = `${ruleCount} rule${ruleCount === 1 ? "" : "s"} · ${records.length - ruleCount} definition${records.length - ruleCount === 1 ? "" : "s"}`;
-  $("#changes span").textContent = updates.length;
-  $("#all span").textContent = all.length;
-  for (const key of ["changes", "all", "list", "graph"]) {
-    const active = key === (state.network ? "graph" : "list") || key === (state.changes ? "changes" : "all");
-    $("#" + key).setAttribute("aria-pressed", String(active));
+  const definitionCount = records.filter(r => r.kind === "FRD").length;
+  const indicatorCount = records.length - ruleCount - definitionCount;
+  const count = (n, name) => `${n} ${name}${n === 1 ? "" : "s"}`;
+  const summary = [count(ruleCount, "rule"), count(definitionCount, "definition")];
+  if (indicatorCount) summary.push(count(indicatorCount, "indicator"));
+  $("#summary").textContent = summary.join(" · ");
+  for (const [key, rows] of Object.entries(scopes)) {
+    $("#" + key + " span").textContent = rows.length;
+    $("#" + key).setAttribute("aria-pressed", String(state.scope === key));
   }
+  $("#list").setAttribute("aria-pressed", String(!state.network));
+  $("#graph").setAttribute("aria-pressed", String(state.network));
   $("#status").hidden = true;
   $("#workspace").hidden = false;
   $("#workspace").classList.toggle("network", state.network);
   $("#outline").hidden = state.network || !records.length;
   $("#download").hidden = false;
-  $("#download").href = manifest.files[state.profile || "consolidated"];
-  $("#download").textContent = "Download " + (state.profile ? $("#profile").selectedOptions[0].text : "consolidated") + " JSON ↓";
+  $("#download").href = dataFile(state.profile);
+  const selected = state.profile ? $("#profile") : $("#dataset");
+  $("#download").textContent = "Download " + selected.selectedOptions[0].text + " JSON ↓";
   if (!records.length) {
+    const { all } = scopes;
+    const message = !all.length ? "No matching records"
+      : state.scope === "new" ? "No new records" : "No changes to existing records";
     $("#workspace").classList.add("network");
-    $("#content").innerHTML = `<div class="empty"><h2>No matching ${state.changes ? "changes" : "records"}</h2>
+    $("#content").innerHTML = `<div class="empty"><h2>${message}</h2>
       <button class="inline-link" id="empty-action">${all.length ? "Show all " + all.length + " matching records" : "Clear filters"}</button></div>`;
     $("#empty-action").onclick = () => (all.length ? $("#all") : $("#reset")).click();
   } else if (state.network) {
@@ -345,30 +358,36 @@ async function readFile(path) {
   if (!res.ok) throw Error("Could not load " + path + " (" + res.status + ").");
   return res.json();
 }
-async function loadData(key) {
-  const dataset = await readFile(manifest.files[key] + "?rev=" + encodeURIComponent(manifest.commit));
-  const { info } = dataset;
-  if (!info.enriched?.index || info.meta.baseline + ".v" + info.version !== manifest.version ||
-      info.last_updated !== manifest.date) throw Error("The deployed files are out of sync. Reload to try again.");
-  return dataset;
+function dataFile(profile) {
+  return dataset.file ?? manifest.files[profile || "consolidated"];
+}
+async function loadData(profile) {
+  const file = await readFile(dataFile(profile) + "?rev=" + encodeURIComponent(manifest.commit));
+  const { info } = file;
+  const prefix = datasetKey ? info.meta.overlay_name : info.meta.baseline;
+  if (!info.enriched?.index || Boolean(info.meta.overlay) !== Boolean(datasetKey) ||
+      prefix + ".v" + info.version !== dataset.version || info.last_updated !== dataset.date)
+    throw Error("The deployed files are out of sync. Reload to try again.");
+  return file;
 }
 function loadError(error) {
   $("#workspace").hidden = true;
   $("#download").hidden = true;
   $("#status").hidden = false;
   $("#status").innerHTML = `${h(error.message)} <button class="inline-link" onclick="location.reload()">Retry</button>`;
+  if (datasetKey) $("#status").insertAdjacentHTML("beforeend", ' · <a href="./">Consolidated Rules</a>');
 }
 let renderId = 0;
 async function refresh() {
   const id = ++renderId;
-  const key = state.profile || "consolidated";
+  const key = state.profile;
   try {
     if (!profiles.has(key)) {
       $("#status").hidden = false;
       $("#status").textContent = "Loading provider profile…";
       $("#workspace").hidden = true;
       $("#download").hidden = true;
-      profiles.set(key, loadData(key).then(profile => createModel(data, manifest, profile)));
+      profiles.set(key, loadData(key).then(profile => createModel(data, dataset, profile)));
     }
     const next = await profiles.get(key);
     if (id !== renderId) return;
@@ -389,6 +408,7 @@ async function refresh() {
   }
 }
 function syncControls() {
+  if (datasetKey) state.profile = "";
   if (state.profile) state.audience = "Providers";
   const programOnly = state.profile.startsWith("20x-");
   if (programOnly && state.path === "Agency") state.path = "";
@@ -406,7 +426,8 @@ function restore() {
   const params = new URLSearchParams(location.search);
   const previous = JSON.stringify(state);
   for (const key of keys) state[key] = params.get(key) || "";
-  state.changes = params.get("scope") !== "all";
+  const scope = params.get("scope");
+  state.scope = ["new", "changed", "all"].includes(scope) ? scope : full.defaultScope;
   state.network = params.get("view") === "graph";
   syncControls();
   if (model && previous === JSON.stringify(state)) displayPanel(params.get("record"));
@@ -415,26 +436,50 @@ function restore() {
 function apply(replace = false) {
   syncControls();
   const params = new URLSearchParams();
-  if (!state.changes) params.set("scope", "all");
+  if (datasetKey) params.set("dataset", datasetKey);
+  params.set("scope", state.scope);
   if (state.network) params.set("view", "graph");
   for (const key of keys) if (state[key]) params.set(key, state[key]);
-  history[replace ? "replaceState" : "pushState"](null, "", location.pathname + (params.size ? "?" + params : ""));
+  history[replace ? "replaceState" : "pushState"](null, "", location.pathname + "?" + params);
   scrollTo(0, 0);
   refresh();
 }
 function setup() {
+  const picker = $("#dataset");
+  for (const [key, overlay] of Object.entries(manifest.overlays ?? {})) {
+    $("#dataset optgroup").append(new Option(overlay.label, key));
+  }
+  picker.value = datasetKey;
+  // Each dataset gets a fresh page, profile cache, filters and default scope.
+  picker.onchange = () => {
+    const params = picker.value ? "?dataset=" + encodeURIComponent(picker.value) : "";
+    location.assign(location.pathname + params);
+  };
+  window.addEventListener("pageshow", () => { picker.value = datasetKey; });
+  if (datasetKey) {
+    const notice = $("#overlay-notice");
+    notice.hidden = false;
+    notice.textContent = dataset.notice;
+    $("#profile").hidden = true;
+    document.title = dataset.label + " · " + document.title;
+  }
+  if (full.records.some(r => r.kind === "KSI")) {
+    $("#kind").add(new Option("Indicators", "KSI"));
+    $("#query").setAttribute("aria-label", "Search rules, definitions, indicators and IDs");
+  }
   const search = $("#query");
   new ResizeObserver(() => {
-    search.placeholder = search.clientWidth < 340 ? "Search records" : search.getAttribute("aria-label");
+    search.placeholder = search.clientWidth < 120 ? "Search"
+      : search.clientWidth < 340 ? "Search records" : search.getAttribute("aria-label");
   }).observe(search);
-  $("#version").textContent = "Working version · " + manifest.version;
-  $("#date").textContent = new Date(manifest.date + "T00:00Z").toLocaleDateString("en-US",
+  $("#version").textContent = "Working version · " + dataset.version;
+  $("#date").textContent = new Date(dataset.date + "T00:00Z").toLocaleDateString("en-US",
     { dateStyle: "medium", timeZone: "UTC" });
   $("#revision").href = repo + "/commit/" + manifest.commit;
   $("#revision").innerHTML = icon("branch") + h(manifest.branch) + " · " + h(manifest.commit.slice(0, 7)) + icon("external");
   $("#changelog").disabled = false;
-  if (!manifest.changelog?.length) $("#changelog").append(" pending");
-  for (const key of Object.keys(manifest.files)) {
+  if (!dataset.changelog?.length) $("#changelog").append(" pending");
+  for (const key of Object.keys(dataset.files ?? {})) {
     if (key === "consolidated") continue;
     const [type, letter] = key.split("-");
     $("#profile").add(new Option((type === "rev5" ? "Rev5" : "20x") + " Class " + letter.toUpperCase(), key));
@@ -444,6 +489,7 @@ function setup() {
     $("#audience").add(new Option(name, name));
   for (const code of [...new Set(rules.map(r => r.raw.designation).filter(Boolean))].sort())
     $("#designation").add(new Option(code, code));
+  $("#designation").hidden = $("#designation").length === 1;
   $("#toolbar").hidden = false;
   for (const key of keys) {
     $("#" + key).addEventListener(key === "query" ? "input" : "change", event => {
@@ -453,8 +499,9 @@ function setup() {
       apply(key === "query");
     });
   }
-  $("#changes").onclick = () => { state.changes = true; apply(); };
-  $("#all").onclick = () => { state.changes = false; apply(); };
+  for (const button of document.querySelectorAll(".scope button")) {
+    button.onclick = () => { state.scope = button.id; apply(); };
+  }
   $("#list").onclick = () => { state.network = false; apply(); };
   $("#graph").onclick = () => { state.network = true; apply(); };
   $("#reset").onclick = () => { for (const key of keys) state[key] = ""; apply(); };
@@ -485,9 +532,12 @@ function setup() {
 
 try {
   manifest = await readFile("manifest.json");
-  data = await loadData("consolidated");
-  full = createModel(data, manifest);
-  profiles.set("consolidated", full);
+  if (datasetKey && !Object.hasOwn(manifest.overlays ?? {}, datasetKey))
+    throw Error("This dataset is unavailable.");
+  dataset = datasetKey ? manifest.overlays[datasetKey] : manifest;
+  data = await loadData();
+  full = createModel(data, dataset);
+  profiles.set("", full);
   setup();
 } catch (error) {
   loadError(error);

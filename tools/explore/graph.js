@@ -14,7 +14,7 @@ function renderGraph(container, records, edges, onSelect, selectedId) {
         <button type="button" aria-label="Fit graph to view">Fit</button>
       </div>
     </div>
-    <svg class="graph-canvas" role="group" tabindex="0" aria-label="Rule and definition network. Use arrows to pan, plus and minus to zoom, Home to fit. Tab into records, use Up and Down to navigate, then Enter to open.">
+    <svg class="graph-canvas" role="group" tabindex="0" aria-label="Record network. Use arrows to pan, plus and minus to zoom, Home to fit. Tab into records, use Up and Down to navigate, then Enter to open.">
       <defs></defs><g class="graph-scene"></g>
     </svg>
     <div class="graph-hint"></div>`;
@@ -46,7 +46,7 @@ function renderGraph(container, records, edges, onSelect, selectedId) {
     container.querySelector(".graph-toggles").append(label);
   }
 
-  const rules = records.filter(r => r.kind === "FRR");
+  const rules = records.filter(r => r.kind !== "FRD");
   const definitions = records.filter(r => r.kind === "FRD");
   const columns = [[], [], []];
   const heights = [0, 0, 0];

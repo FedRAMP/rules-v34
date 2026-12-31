@@ -9,9 +9,8 @@ function contentKey(content) {
 
 // The build resolves applicability per rule. Here each class replaces whole
 // fields, including lists and objects. A provider export is already resolved.
-function explorerVariants(raw, paths, selectedClass) {
+function explorerVariants(raw, classes, selectedClass) {
   if (selectedClass) return [{ classes: [selectedClass], content: raw }];
-  const classes = [...new Set(paths.flatMap(path => path.classes))].sort();
   const { varies_by_class, ...common } = raw;
   if (!varies_by_class || !classes.length) return [{ classes, content: common }];
   const grouped = new Map();
@@ -70,29 +69,40 @@ export function createModel(data, manifest, profileData = null) {
     const { kind, name, ruleset = "", subset = "", path: jsonPath } = item;
     const update = raw.updated?.find(entry => entry.version === data.info.version) ?? null;
     const bullets = bulletsById.get(id) ?? [];
-    const changed = Boolean(update || bullets.length);
+    // Moved or renamed rules can carry their earlier history under a new ID.
+    const isNew = update && raw.updated.length === 1;
+    const change = isNew ? "new" : (update || bullets.length) ? "changed" : null;
     if (kind === "FRD" && update) {
       categoryUpdates.set(subsetName, (categoryUpdates.get(subsetName) ?? 0) + 1);
     }
-    const variants = kind === "FRR" ? explorerVariants(raw, paths, selectedClass) : [];
+    const classes = kind === "KSI"
+      ? data.info.meta.profiles["20x"].map(c => c.toUpperCase())
+      : [...new Set(paths.flatMap(path => path.classes))].sort();
+    const variants = kind === "FRD" ? [] : explorerVariants(raw, classes, selectedClass);
     const search = explorerText([
       id, name, groupName, subsetName, item.controls, paths, update, bullets,
-      kind === "FRR" ? variants : raw,
+      kind === "FRD" ? raw : variants,
     ]).toLowerCase();
     records.push({
       id, kind, name, ruleset, subset, groupName, subsetName, raw, update,
-      bullets, changed, variants, paths, jsonPath, search, order,
+      bullets, change, variants, paths, jsonPath, search, order,
     });
   }
 
-  // Definitions live exclusively in the consolidated export.
-  for (const [bucket, entries] of Object.entries(data.FRD.data)) {
+  // A profile borrows definitions only from its own dataset.
+  for (const [bucket, entries] of Object.entries(data.FRD?.data ?? {})) {
     if (framework && bucket !== "all" && bucket !== framework) continue;
     for (const [id, raw] of Object.entries(entries)) {
       add(id, raw, data.info.enriched.index[id], "Definitions", raw.tag || "General");
     }
   }
   for (const [id, item] of Object.entries(source.info.enriched.index)) {
+    if (item.kind === "KSI" && data.info.meta?.overlay && data.info.meta.profiles["20x"]?.length) {
+      const theme = data.KSI[item.theme];
+      add(id, theme.indicators[id], { ...item, ruleset: "KSI", subset: item.theme },
+        "Key Security Indicators", theme.name);
+      continue;
+    }
     if (item.kind !== "FRR") continue;
     const { info, data: buckets } = source.FRR[item.ruleset];
     const bucket = item.path.split("/")[4];
@@ -121,7 +131,7 @@ export function createModel(data, manifest, profileData = null) {
   const byId = new Map(records.map(record => [record.id, record]));
   const edges = [];
   for (const { id, kind, raw } of records) {
-    if (kind !== "FRR") continue;
+    if (kind === "FRD") continue;
     function link(target, type) {
       if (byId.has(target)) edges.push({ source: id, target, type });
     }
@@ -129,16 +139,20 @@ export function createModel(data, manifest, profileData = null) {
     for (const target of raw.enriched?.terms ?? []) link(target, "term");
     if (raw.designation) link("FRD-" + raw.designation, "designation");
   }
-  return { records, byId, edges };
+  // A first edition can contain only new records.
+  const onlyAdditions = records.some(r => r.change === "new") && !records.some(r => r.change === "changed");
+  const defaultScope = onlyAdditions ? "new" : "changed";
+  return { records, byId, edges, defaultScope };
 }
 
 export function filterRecords(model, filters) {
-  const { changes, query = "", audience, path, force, designation, kind } = filters;
+  const { query = "", audience, path, force, designation, kind } = filters;
   const terms = query.trim().toLowerCase().split(/\s+/);
   return model.records.filter(record => {
-    if (changes && !record.changed || kind && record.kind !== kind) return false;
+    if (kind && record.kind !== kind) return false;
     if (!terms.every(term => record.search.includes(term))) return false;
     if (record.kind === "FRD") return true;
+    if (record.kind === "KSI") return !force || record.variants.some(v => v.content.force === force);
     if (audience && !record.raw.affects.includes(audience)) return false;
     if (designation && record.raw.designation !== designation) return false;
     return record.variants.some(variant =>
@@ -148,4 +162,12 @@ export function filterRecords(model, filters) {
       ))
     );
   });
+}
+
+export function recordScopes(records) {
+  return {
+    new: records.filter(r => r.change === "new"),
+    changed: records.filter(r => r.change === "changed"),
+    all: records,
+  };
 }

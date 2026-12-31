@@ -91,20 +91,31 @@ bun run explore:build
 python3 -m http.server 8731 --bind 127.0.0.1 --directory ../dist/explore
 ```
 
-**Changes** shows current rules and definitions with an `updated` entry matching
-`info.version`, plus current IDs named in that version’s consolidated `rules`
-bullets in [CHANGELOG.yml](../CHANGELOG.yml). **Changelog only** marks the
-second group when there is no matching record update. Open **Changelog** to
-read all the bullets, including references to removed IDs. Until that entry
-exists, the explorer uses record updates alone. Unrecorded edits can be absent.
+Choose **Consolidated Rules**, **20x Phase 4 Pilot** or **Draft Enforcement**
+in the dataset menu. Each overlay shows only its own records, changelog,
+connections and download. The pilot applies only to confirmed participants
+in the relevant pilot. The draft is for public comment and has no effect on
+current requirements. Switching datasets clears the filters.
 
-**All** searches the entire current collection. Press `/` to search, or open
-a record ID to share a link with the current filters. A provider profile
-selects class-specific rules and wording. The change comment belongs to the
-record as a whole. Audience, path, force and designation filters apply to
-rules. Use the type filter to hide definitions. **Graph** connects the visible
-records through citations, matching terms and rule designations. **Connections**
-also lists links outside the results.
+| View | Records from the selected dataset |
+| --- | --- |
+| **New** | The only `updated` entry matches the dataset’s `info.version`. |
+| **Changed** | A current update has earlier history, including history retained after a move or rename. This view also includes current IDs mentioned only in this version’s `rules` bullets in [CHANGELOG.yml](../CHANGELOG.yml), marked **Changelog only**. |
+| **All** | Every current record matching the filters, including unchanged records. |
+
+The explorer opens on **Changed** when there are revisions and **New** for
+a first edition. Open **Changelog** to read the selected version’s bullets,
+including references to removed IDs. Until that entry exists, the explorer
+uses record updates alone. Edits missing from both sources can be absent.
+
+Press `/` to search, or open a record ID to share a link with the dataset
+and filters. Select **Rules** to exclude definitions and pilot indicators.
+Provider profiles are available only for consolidated rules. They select
+class-specific rules and wording. The change comment belongs to the entire
+record. Audience, path and designation filters apply to rules. Force also
+filters indicators by their pilot class. **Graph** connects visible records
+through citations, matching terms and rule designations. **Connections**
+also lists links outside the results within the same dataset.
 
 Expand **Supporting list** for `following_information` or **Categories** for
 the ordered names and descriptions in `following_categories`. The explorer
@@ -114,8 +125,10 @@ the classes when they use different lists.
 The build combines the page, CSS and browser JavaScript into a single
 `index.html` in the ignored `dist/explore/` directory. It writes a manifest and
 [minified enriched exports](#enriched-json) for the consolidated data and each
-declared provider profile. The browser loads the consolidated file first and
-fetches profiles as needed. Serve that directory over HTTP.
+declared provider profile. The [build script](explore/build.ts) also validates
+and enriches the two named overlays separately in `data/overlays/`. The browser
+loads the selected dataset and fetches profiles as needed. Serve that directory
+over HTTP.
 
 On `FedRAMP/rules-v34`, enable Actions and choose **GitHub Actions** under
 **Settings → Pages → Build and deployment → Source**. In **Settings →
